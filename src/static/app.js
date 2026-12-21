@@ -2,7 +2,33 @@ document.addEventListener("DOMContentLoaded", () => {
   const activitiesList = document.getElementById("activities-list");
   const activitySelect = document.getElementById("activity");
   const signupForm = document.getElementById("signup-form");
+  const signupContainer = document.getElementById("signup-container");
   const messageDiv = document.getElementById("message");
+  const loginButton = document.getElementById("login-button");
+  const loginButtonLabel = document.getElementById("login-button-label");
+  const loginDialog = document.getElementById("login-dialog");
+  const loginForm = document.getElementById("login-form");
+  const loginError = document.getElementById("login-error");
+  let accessToken = sessionStorage.getItem("teacherAccessToken");
+
+  function authHeaders() {
+    return accessToken
+      ? { Authorization: `Bearer ${accessToken}` }
+      : {};
+  }
+
+  function setTeacher(username) {
+    accessToken = username ? accessToken : null;
+    signupContainer.classList.toggle("hidden", !username);
+    loginButtonLabel.textContent = username
+      ? `Log out (${username})`
+      : "Teacher login";
+    loginButton.setAttribute(
+      "aria-label",
+      username ? `Log out ${username}` : "Teacher login"
+    );
+    fetchActivities();
+  }
 
   // Function to fetch activities from API
   async function fetchActivities() {
@@ -12,6 +38,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
       // Clear loading message
       activitiesList.innerHTML = "";
+      activitySelect.replaceChildren(new Option("-- Select an activity --", ""));
 
       // Populate activities list
       Object.entries(activities).forEach(([name, details]) => {
@@ -30,7 +57,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 ${details.participants
                   .map(
                     (email) =>
-                      `<li><span class="participant-email">${email}</span><button class="delete-btn" data-activity="${name}" data-email="${email}">❌</button></li>`
+                      `<li><span class="participant-email">${email}</span>${accessToken ? `<button class="delete-btn" data-activity="${name}" data-email="${email}" aria-label="Unregister ${email}">Remove</button>` : ""}</li>`
                   )
                   .join("")}
               </ul>
@@ -80,6 +107,7 @@ document.addEventListener("DOMContentLoaded", () => {
         )}/unregister?email=${encodeURIComponent(email)}`,
         {
           method: "DELETE",
+          headers: authHeaders(),
         }
       );
 
@@ -124,6 +152,7 @@ document.addEventListener("DOMContentLoaded", () => {
         )}/signup?email=${encodeURIComponent(email)}`,
         {
           method: "POST",
+          headers: authHeaders(),
         }
       );
 
@@ -155,6 +184,95 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
 
-  // Initialize app
-  fetchActivities();
+  loginButton.addEventListener("click", async () => {
+    if (!accessToken) {
+      loginError.classList.add("hidden");
+      loginForm.reset();
+      loginDialog.showModal();
+      return;
+    }
+
+    try {
+      const response = await fetch("/auth/logout", {
+        method: "POST",
+        headers: authHeaders(),
+      });
+      if (!response.ok) {
+        const result = await response.json();
+        if (response.status === 401) {
+          sessionStorage.removeItem("teacherAccessToken");
+          accessToken = null;
+          setTeacher(null);
+          return;
+        }
+        throw new Error(result.detail || "Unable to log out");
+      }
+      sessionStorage.removeItem("teacherAccessToken");
+      accessToken = null;
+      setTeacher(null);
+    } catch (error) {
+      messageDiv.textContent = error.message || "Unable to log out";
+      messageDiv.className = "error";
+      messageDiv.classList.remove("hidden");
+    }
+  });
+
+  document.getElementById("cancel-login").addEventListener("click", () => {
+    loginDialog.close();
+  });
+
+  loginForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    loginError.classList.add("hidden");
+    const formData = new FormData(loginForm);
+
+    try {
+      const response = await fetch("/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          username: formData.get("username"),
+          password: formData.get("password"),
+        }),
+      });
+      const result = await response.json();
+      if (!response.ok) {
+        throw new Error(result.detail || "Unable to log in");
+      }
+
+      accessToken = result.access_token;
+      sessionStorage.setItem("teacherAccessToken", accessToken);
+      loginDialog.close();
+      setTeacher(result.username);
+    } catch (error) {
+      loginError.textContent = error.message || "Unable to log in";
+      loginError.classList.remove("hidden");
+    }
+  });
+
+  async function initialize() {
+    if (accessToken) {
+      try {
+        const response = await fetch("/auth/me", { headers: authHeaders() });
+        if (response.status === 401) {
+          sessionStorage.removeItem("teacherAccessToken");
+          accessToken = null;
+        } else if (!response.ok) {
+          throw new Error(`Could not restore teacher session (${response.status})`);
+        } else {
+          const teacher = await response.json();
+          setTeacher(teacher.username);
+          return;
+        }
+      } catch (error) {
+        console.error("Could not restore teacher session:", error);
+        messageDiv.textContent = "Could not restore teacher session. Please refresh to retry.";
+        messageDiv.className = "error";
+        messageDiv.classList.remove("hidden");
+      }
+    }
+    setTeacher(null);
+  }
+
+  initialize();
 });
